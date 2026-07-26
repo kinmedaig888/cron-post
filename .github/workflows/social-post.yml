@@ -27,6 +27,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Check required secrets on cron-post
+        env:
+          AI_INFLUENCER_TOKEN: ${{ secrets.AI_INFLUENCER_TOKEN }}
+          SOCIAL_POSTER_REPO: ${{ secrets.SOCIAL_POSTER_REPO }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          PLATFORMS_JSON: ${{ secrets.PLATFORMS_JSON }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in AI_INFLUENCER_TOKEN SOCIAL_POSTER_REPO BUFFER_API_KEY \
+            CLOUDINARY_CLOUD_NAME CLOUDINARY_API_KEY CLOUDINARY_API_SECRET PLATFORMS_JSON; do
+            val="${!name:-}"
+            if [ -z "$val" ]; then
+              echo "::error::Missing Actions secret '$name' on repo kinmedaig888/cron-post"
+              missing=1
+            else
+              echo "OK: $name is set"
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo ""
+            echo "Add Repository secrets (not Environment secrets) here:"
+            echo "  https://github.com/kinmedaig888/cron-post/settings/secrets/actions"
+            echo "Exact name required: AI_INFLUENCER_TOKEN"
+            echo "Do NOT add this only on ai-influencer — the workflow runs on cron-post."
+            exit 1
+          fi
+
       - name: Checkout ai-influencer (private)
         uses: actions/checkout@v5
         with:
