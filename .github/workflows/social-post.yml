@@ -137,6 +137,10 @@ jobs:
 
       - name: Full checkout ai-influencer
         if: steps.gate.outputs.should_post == 'true'
+        run: rm -rf ai-influencer
+
+      - name: Checkout ai-influencer (full)
+        if: steps.gate.outputs.should_post == 'true'
         uses: actions/checkout@v5
         with:
           repository: kinmedaig888/ai-influencer
@@ -144,6 +148,14 @@ jobs:
           path: ai-influencer
           persist-credentials: true
           fetch-depth: 1
+
+      - name: Verify package.json present
+        if: steps.gate.outputs.should_post == 'true'
+        working-directory: ai-influencer
+        run: |
+          set -euo pipefail
+          test -f package.json
+          ls -la package.json bun.lock 2>/dev/null || ls -la package.json
 
       - name: Checkout shared social-poster
         if: steps.gate.outputs.should_post == 'true'
