@@ -1,0 +1,103 @@
+# Public cron: checkout private ai-influencer + shared social-poster, run post:social.
+#
+# Secrets (repo Settings → Actions secrets):
+#   AI_INFLUENCER_TOKEN  — PAT with contents:read/write on ai-influencer (+ read on social-poster)
+#   SOCIAL_POSTER_REPO   — owner/name of shared social-poster GitHub repo
+#   BUFFER_API_KEY
+#   CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET
+#   PLATFORMS_JSON       — full platforms.json body
+# Optional:
+#   SOCIAL_POSTER_TOKEN  — separate PAT if needed for social-poster
+
+name: Social post
+
+on:
+  workflow_dispatch:
+  schedule:
+    # ~10:00, 14:00, 18:00 Asia/Bangkok (UTC+7)
+    - cron: "0 3 * * *"
+    - cron: "0 7 * * *"
+    - cron: "0 11 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout ai-influencer (private)
+        uses: actions/checkout@v4
+        with:
+          repository: kinmedaig888/ai-influencer
+          token: ${{ secrets.AI_INFLUENCER_TOKEN }}
+          path: ai-influencer
+          persist-credentials: true
+
+      - name: Checkout shared social-poster
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.SOCIAL_POSTER_REPO }}
+          token: ${{ secrets.SOCIAL_POSTER_TOKEN || secrets.AI_INFLUENCER_TOKEN }}
+          path: social-poster
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install social-poster
+        working-directory: social-poster
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install -e .
+
+      - name: Install ai-influencer deps
+        working-directory: ai-influencer
+        run: |
+          touch .env
+          bun install
+
+      - name: Write posting secrets
+        working-directory: ai-influencer
+        env:
+          PLATFORMS_JSON: ${{ secrets.PLATFORMS_JSON }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+        run: |
+          set -euo pipefail
+          mkdir -p config
+          printf '%s\n' "$PLATFORMS_JSON" > config/platforms.json
+          {
+            echo "BUFFER_API_KEY=${BUFFER_API_KEY}"
+            echo "CLOUDINARY_CLOUD_NAME=${CLOUDINARY_CLOUD_NAME}"
+            echo "CLOUDINARY_API_KEY=${CLOUDINARY_API_KEY}"
+            echo "CLOUDINARY_API_SECRET=${CLOUDINARY_API_SECRET}"
+          } > config/social-poster.env
+
+      - name: Git identity (for --push-posted)
+        working-directory: ai-influencer
+        run: |
+          git config user.name "cron-post[bot]"
+          git config user.email "cron-post[bot]@users.noreply.github.com"
+
+      - name: Post one image (same script as local)
+        working-directory: ai-influencer
+        env:
+          CI: "true"
+          # Override Mac absolute path from social-posting.json
+          SOCIAL_POSTER_DIR: ${{ github.workspace }}/social-poster
+          SOCIAL_POSTER_ENV_FILE: config/social-poster.env
+          SOCIAL_POSTER_CONFIG_FILE: config/platforms.json
+        run: |
+          bun run post:social -- --ci --force --once --push-posted
