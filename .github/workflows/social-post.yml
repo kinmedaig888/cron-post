@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout ai-influencer (private)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: kinmedaig888/ai-influencer
           token: ${{ secrets.AI_INFLUENCER_TOKEN }}
@@ -36,7 +36,7 @@ jobs:
           persist-credentials: true
 
       - name: Checkout shared social-poster
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: ${{ secrets.SOCIAL_POSTER_REPO }}
           token: ${{ secrets.SOCIAL_POSTER_TOKEN || secrets.AI_INFLUENCER_TOKEN }}
@@ -48,7 +48,7 @@ jobs:
           bun-version: latest
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
