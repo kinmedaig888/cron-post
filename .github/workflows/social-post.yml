@@ -1,5 +1,8 @@
 # Public cron: checkout private ai-influencer + shared social-poster, run post:social.
 #
+# Hourly wakes check config/social-next-post.json (nextPostAt). If due, post once,
+# then write a random next fire (2–6h within active hours) and push with posted/.
+#
 # Secrets (repo Settings → Actions secrets):
 #   AI_INFLUENCER_TOKEN  — PAT with contents:read/write on ai-influencer (+ read on social-poster)
 #   SOCIAL_POSTER_REPO   — owner/name of shared social-poster GitHub repo
@@ -13,11 +16,18 @@ name: Social post
 
 on:
   workflow_dispatch:
+    inputs:
+      force_post:
+        description: "Ignore nextPostAt and post now (still uses --force for active hours)"
+        type: boolean
+        default: false
   schedule:
-    # ~10:00, 14:00, 18:00 Asia/Bangkok (UTC+7)
-    - cron: "0 3 * * *"
-    - cron: "0 7 * * *"
-    - cron: "0 11 * * *"
+    # Every hour 03:00–15:00 UTC ≈ 10:00–22:00 Asia/Bangkok
+    - cron: "0 3-15 * * *"
+
+concurrency:
+  group: social-post
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -122,13 +132,25 @@ jobs:
           git config user.name "cron-post[bot]"
           git config user.email "cron-post[bot]@users.noreply.github.com"
 
+      - name: Refresh schedule file from remote
+        working-directory: ai-influencer
+        run: |
+          git pull --ff-only origin HEAD || git pull --ff-only || true
+          echo "Current schedule:"
+          cat config/social-next-post.json || echo "(missing — will treat as due)"
+
       - name: Post one image (same script as local)
         working-directory: ai-influencer
         env:
           CI: "true"
-          # Override Mac absolute path from social-posting.json
           SOCIAL_POSTER_DIR: ${{ github.workspace }}/social-poster
           SOCIAL_POSTER_ENV_FILE: config/social-poster.env
           SOCIAL_POSTER_CONFIG_FILE: config/platforms.json
+          FORCE_POST: ${{ inputs.force_post }}
         run: |
-          bun run post:social -- --ci --force --once --push-posted
+          set -euo pipefail
+          EXTRA=()
+          if [ "${FORCE_POST:-false}" = "true" ]; then
+            EXTRA+=(--ignore-schedule)
+          fi
+          bun run post:social -- --ci --force --once --push-posted "${EXTRA[@]}"

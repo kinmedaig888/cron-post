@@ -10,11 +10,13 @@ inside private `ai-influencer`, using your **shared** `social-poster` service (n
 
 ## How it works
 
-1. Actions checks out **ai-influencer** (PAT).
-2. Actions checks out shared **social-poster** (`SOCIAL_POSTER_REPO`).
-3. Writes Buffer / Cloudinary / platforms from secrets.
-4. Runs `bun run post:social -- --ci --force --once --push-posted` with `SOCIAL_POSTER_DIR` pointed at the checked-out service (same as local `moduleDir`, just a CI path).
-5. On success, moves to `storage/posted/` and pushes back to ai-influencer.
+1. Actions wakes **hourly** during ~10:00–22:00 Bangkok.
+2. Checks out **ai-influencer** + shared **social-poster**.
+3. Reads `config/social-next-post.json` → if `now < nextPostAt`, exits without posting.
+4. If due: runs `bun run post:social -- --ci --force --once --push-posted`.
+5. On success: moves image to `storage/posted/`, picks a random next fire (**2–6 hours**, same active-hours logic as Mac crontab), writes `nextPostAt`, pushes to ai-influencer.
+
+Manual **Run workflow** can set **force_post** to ignore `nextPostAt`.
 
 ## Required secrets
 
