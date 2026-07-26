@@ -11,10 +11,11 @@ inside private `ai-influencer`, using your **shared** `social-poster` service (n
 ## How it works
 
 1. Actions wakes **hourly** during ~10:00–22:00 Bangkok.
-2. Checks out **ai-influencer** + shared **social-poster**.
-3. Reads `config/social-next-post.json` → if `now < nextPostAt`, exits without posting.
-4. If due: runs `bun run post:social -- --ci --force --once --push-posted`.
-5. On success: moves image to `storage/posted/`, picks a random next fire (**2–6 hours**, same active-hours logic as Mac crontab), writes `nextPostAt`, pushes to ai-influencer.
+2. **Cheap gate:** sparse-checkouts only `config/social-next-post.json` (no Bun/pip).
+3. If `now < nextPostAt` → exit immediately (saves free-tier minutes).
+4. If due (or **force_post**): full checkout, cached Bun/pip installs, then
+   `bun run post:social -- --ci --force --once --push-posted`.
+5. On success: move to `storage/posted/`, random next fire (2–6h in active hours), push.
 
 Manual **Run workflow** can set **force_post** to ignore `nextPostAt`.
 

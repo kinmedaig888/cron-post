@@ -1,16 +1,12 @@
-# Public cron: checkout private ai-influencer + shared social-poster, run post:social.
+# Public cron: cheap hourly schedule check; full install + post only when due.
 #
-# Hourly wakes check config/social-next-post.json (nextPostAt). If due, post once,
-# then write a random next fire (2–6h within active hours) and push with posted/.
+# Free-tier optimizations:
+# 1. Sparse checkout of config/ only for the schedule gate (no bun/pip).
+# 2. Exit early when nextPostAt is in the future (most hourly wakes).
+# 3. Full install + Bun/pip caches only on due / force_post runs.
 #
-# Secrets (repo Settings → Actions secrets):
-#   AI_INFLUENCER_TOKEN  — PAT with contents:read/write on ai-influencer (+ read on social-poster)
-#   SOCIAL_POSTER_REPO   — owner/name of shared social-poster GitHub repo
-#   BUFFER_API_KEY
-#   CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET
-#   PLATFORMS_JSON       — full platforms.json body
-# Optional:
-#   SOCIAL_POSTER_TOKEN  — separate PAT if needed for social-poster
+# Secrets: AI_INFLUENCER_TOKEN, SOCIAL_POSTER_REPO, BUFFER_*, CLOUDINARY_*, PLATFORMS_JSON
+# Optional: SOCIAL_POSTER_TOKEN
 
 name: Social post
 
@@ -37,9 +33,85 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Check required secrets on cron-post
+      - name: Check checkout token
         env:
           AI_INFLUENCER_TOKEN: ${{ secrets.AI_INFLUENCER_TOKEN }}
+        run: |
+          if [ -z "${AI_INFLUENCER_TOKEN:-}" ]; then
+            echo "::error::Missing Actions secret AI_INFLUENCER_TOKEN on kinmedaig888/cron-post"
+            echo "https://github.com/kinmedaig888/cron-post/settings/secrets/actions"
+            exit 1
+          fi
+
+      # --- Cheap path: only schedule JSON, no installs ---
+      - name: Checkout schedule config (sparse)
+        uses: actions/checkout@v5
+        with:
+          repository: kinmedaig888/ai-influencer
+          token: ${{ secrets.AI_INFLUENCER_TOKEN }}
+          path: ai-influencer
+          persist-credentials: true
+          fetch-depth: 1
+          sparse-checkout: |
+            config/social-next-post.json
+          sparse-checkout-cone-mode: false
+
+      - name: Schedule gate
+        id: gate
+        env:
+          FORCE_POST: ${{ inputs.force_post }}
+        working-directory: ai-influencer
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          force = os.environ.get("FORCE_POST", "false").lower() in ("true", "1", "yes")
+          path = Path("config/social-next-post.json")
+
+          if force:
+              print("force_post=true — will post")
+              due = True
+              reason = "force_post"
+          elif not path.exists():
+              print("No schedule file — treating as due")
+              due = True
+              reason = "missing schedule file"
+          else:
+              data = json.loads(path.read_text())
+              raw = data.get("nextPostAt")
+              if not raw:
+                  due = True
+                  reason = "missing nextPostAt"
+              else:
+                  next_at = datetime.fromisoformat(raw)
+                  if next_at.tzinfo is None:
+                      next_at = next_at.replace(tzinfo=timezone.utc)
+                  now = datetime.now(timezone.utc)
+                  due = now >= next_at.astimezone(timezone.utc)
+                  reason = f"nextPostAt={raw} now={now.isoformat()} due={due}"
+                  print(reason)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"should_post={'true' if due else 'false'}\n")
+              fh.write(f"reason={reason.replace(chr(10), ' ')}\n")
+
+          if not due:
+              print("Not due yet — skipping installs (saves free-tier minutes)")
+          PY
+
+      - name: Skip notice
+        if: steps.gate.outputs.should_post != 'true'
+        run: |
+          echo "Schedule gate: ${{ steps.gate.outputs.reason }}"
+
+      # --- Heavy path: only when posting ---
+      - name: Check posting secrets
+        if: steps.gate.outputs.should_post == 'true'
+        env:
           SOCIAL_POSTER_REPO: ${{ secrets.SOCIAL_POSTER_REPO }}
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
@@ -49,51 +121,66 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for name in AI_INFLUENCER_TOKEN SOCIAL_POSTER_REPO BUFFER_API_KEY \
-            CLOUDINARY_CLOUD_NAME CLOUDINARY_API_KEY CLOUDINARY_API_SECRET PLATFORMS_JSON; do
+          for name in SOCIAL_POSTER_REPO BUFFER_API_KEY CLOUDINARY_CLOUD_NAME \
+            CLOUDINARY_API_KEY CLOUDINARY_API_SECRET PLATFORMS_JSON; do
             val="${!name:-}"
             if [ -z "$val" ]; then
-              echo "::error::Missing Actions secret '$name' on repo kinmedaig888/cron-post"
+              echo "::error::Missing Actions secret '$name'"
               missing=1
             else
               echo "OK: $name is set"
             fi
           done
           if [ "$missing" -ne 0 ]; then
-            echo ""
-            echo "Add Repository secrets (not Environment secrets) here:"
-            echo "  https://github.com/kinmedaig888/cron-post/settings/secrets/actions"
-            echo "Exact name required: AI_INFLUENCER_TOKEN"
-            echo "Do NOT add this only on ai-influencer — the workflow runs on cron-post."
             exit 1
           fi
 
-      - name: Checkout ai-influencer (private)
+      - name: Full checkout ai-influencer
+        if: steps.gate.outputs.should_post == 'true'
         uses: actions/checkout@v5
         with:
           repository: kinmedaig888/ai-influencer
           token: ${{ secrets.AI_INFLUENCER_TOKEN }}
           path: ai-influencer
           persist-credentials: true
+          fetch-depth: 1
 
       - name: Checkout shared social-poster
+        if: steps.gate.outputs.should_post == 'true'
         uses: actions/checkout@v5
         with:
           repository: ${{ secrets.SOCIAL_POSTER_REPO }}
           token: ${{ secrets.SOCIAL_POSTER_TOKEN || secrets.AI_INFLUENCER_TOKEN }}
           path: social-poster
+          fetch-depth: 1
 
       - name: Setup Bun
+        if: steps.gate.outputs.should_post == 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
 
+      - name: Cache Bun dependencies
+        if: steps.gate.outputs.should_post == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ai-influencer/node_modules
+          key: bun-${{ runner.os }}-${{ hashFiles('ai-influencer/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
       - name: Setup Python
+        if: steps.gate.outputs.should_post == 'true'
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: social-poster/requirements.txt
 
       - name: Install social-poster
+        if: steps.gate.outputs.should_post == 'true'
         working-directory: social-poster
         run: |
           set -euo pipefail
@@ -102,12 +189,14 @@ jobs:
           pip install -e .
 
       - name: Install ai-influencer deps
+        if: steps.gate.outputs.should_post == 'true'
         working-directory: ai-influencer
         run: |
           touch .env
-          bun install
+          bun install --frozen-lockfile || bun install
 
       - name: Write posting secrets
+        if: steps.gate.outputs.should_post == 'true'
         working-directory: ai-influencer
         env:
           PLATFORMS_JSON: ${{ secrets.PLATFORMS_JSON }}
@@ -127,19 +216,22 @@ jobs:
           } > config/social-poster.env
 
       - name: Git identity (for --push-posted)
+        if: steps.gate.outputs.should_post == 'true'
         working-directory: ai-influencer
         run: |
           git config user.name "cron-post[bot]"
           git config user.email "cron-post[bot]@users.noreply.github.com"
 
-      - name: Refresh schedule file from remote
+      - name: Refresh latest schedule before post
+        if: steps.gate.outputs.should_post == 'true'
         working-directory: ai-influencer
         run: |
           git pull --ff-only origin HEAD || git pull --ff-only || true
           echo "Current schedule:"
-          cat config/social-next-post.json || echo "(missing — will treat as due)"
+          cat config/social-next-post.json || echo "(missing)"
 
-      - name: Post one image (same script as local)
+      - name: Post one image
+        if: steps.gate.outputs.should_post == 'true'
         working-directory: ai-influencer
         env:
           CI: "true"
