@@ -19,6 +19,18 @@ inside private `ai-influencer`, using your **shared** `social-poster` service (n
 
 Manual **Run workflow** can set **force_post** to ignore `nextPostAt`.
 
+## Manual session post
+
+Point at one session in **ai-influencer** [`config/social-manual-post.json`](../ai-influencer/config/social-manual-post.json):
+
+```json
+{ "sessionId": "2026-07-26T00-04-15" }
+```
+
+Commit + push that file, then on **cron-post**: Actions → **Manual session post** → Run workflow.
+
+On success the image moves to `storage/posted/`, and `sessionId` is cleared back to `null`.
+
 ## Required secrets
 
 | Secret | Description |

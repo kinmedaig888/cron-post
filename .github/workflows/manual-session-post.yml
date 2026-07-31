@@ -1,0 +1,202 @@
+# Manual post of one session pointed at by ai-influencer config/social-manual-post.json
+#
+# 1. Edit that file on ai-influencer: { "sessionId": "2026-07-26T00-04-15" }
+# 2. Commit + push ai-influencer
+# 3. Run this workflow (Actions → Manual session post → Run workflow)
+# 4. On success, session is posted, moved to storage/posted/, and sessionId is cleared to null
+
+name: Manual session post
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: social-post
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  post-session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check checkout token
+        env:
+          AI_INFLUENCER_TOKEN: ${{ secrets.AI_INFLUENCER_TOKEN }}
+        run: |
+          if [ -z "${AI_INFLUENCER_TOKEN:-}" ]; then
+            echo "::error::Missing Actions secret AI_INFLUENCER_TOKEN on kinmedaig888/cron-post"
+            exit 1
+          fi
+
+      - name: Checkout schedule/manual config (sparse)
+        uses: actions/checkout@v5
+        with:
+          repository: kinmedaig888/ai-influencer
+          token: ${{ secrets.AI_INFLUENCER_TOKEN }}
+          path: ai-influencer
+          persist-credentials: true
+          fetch-depth: 1
+          sparse-checkout: |
+            config/social-manual-post.json
+          sparse-checkout-cone-mode: false
+
+      - name: Require sessionId in config
+        id: gate
+        working-directory: ai-influencer
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path("config/social-manual-post.json")
+          if not path.exists():
+              print("::error::Missing config/social-manual-post.json on ai-influencer")
+              raise SystemExit(1)
+          data = json.loads(path.read_text())
+          sid = data.get("sessionId")
+          if sid is None or str(sid).strip() == "":
+              print("::error::Set sessionId in config/social-manual-post.json then push ai-influencer")
+              print('Example: { "sessionId": "2026-07-26T00-04-15" }')
+              raise SystemExit(1)
+          sid = str(sid).strip()
+          print(f"Manual session → {sid}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"session_id={sid}\n")
+          PY
+
+      - name: Check posting secrets
+        env:
+          SOCIAL_POSTER_REPO: ${{ secrets.SOCIAL_POSTER_REPO }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          PLATFORMS_JSON: ${{ secrets.PLATFORMS_JSON }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in SOCIAL_POSTER_REPO BUFFER_API_KEY CLOUDINARY_CLOUD_NAME \
+            CLOUDINARY_API_KEY CLOUDINARY_API_SECRET PLATFORMS_JSON; do
+            val="${!name:-}"
+            if [ -z "$val" ]; then
+              echo "::error::Missing Actions secret '$name'"
+              missing=1
+            else
+              echo "OK: $name is set"
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Clear sparse checkout dir
+        run: rm -rf ai-influencer
+
+      - name: Checkout ai-influencer (full)
+        uses: actions/checkout@v5
+        with:
+          repository: kinmedaig888/ai-influencer
+          token: ${{ secrets.AI_INFLUENCER_TOKEN }}
+          path: ai-influencer
+          persist-credentials: true
+          fetch-depth: 1
+
+      - name: Verify package.json present
+        working-directory: ai-influencer
+        run: |
+          set -euo pipefail
+          test -f package.json
+
+      - name: Checkout shared social-poster
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ secrets.SOCIAL_POSTER_REPO }}
+          token: ${{ secrets.SOCIAL_POSTER_TOKEN || secrets.AI_INFLUENCER_TOKEN }}
+          path: social-poster
+          fetch-depth: 1
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ai-influencer/node_modules
+          key: bun-${{ runner.os }}-${{ hashFiles('ai-influencer/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: social-poster/requirements.txt
+
+      - name: Install social-poster
+        working-directory: social-poster
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install -e .
+
+      - name: Install ai-influencer deps
+        working-directory: ai-influencer
+        run: |
+          touch .env
+          bun install --frozen-lockfile || bun install
+
+      - name: Write posting secrets
+        working-directory: ai-influencer
+        env:
+          PLATFORMS_JSON: ${{ secrets.PLATFORMS_JSON }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+        run: |
+          set -euo pipefail
+          mkdir -p config
+          printf '%s\n' "$PLATFORMS_JSON" > config/platforms.json
+          {
+            echo "BUFFER_API_KEY=${BUFFER_API_KEY}"
+            echo "CLOUDINARY_CLOUD_NAME=${CLOUDINARY_CLOUD_NAME}"
+            echo "CLOUDINARY_API_KEY=${CLOUDINARY_API_KEY}"
+            echo "CLOUDINARY_API_SECRET=${CLOUDINARY_API_SECRET}"
+          } > config/social-poster.env
+
+      - name: Git identity (for --push-posted)
+        working-directory: ai-influencer
+        run: |
+          git config user.name "cron-post[bot]"
+          git config user.email "cron-post[bot]@users.noreply.github.com"
+
+      - name: Refresh latest before post
+        working-directory: ai-influencer
+        run: |
+          git pull --ff-only origin HEAD || git pull --ff-only || true
+          echo "Manual config:"
+          cat config/social-manual-post.json
+
+      - name: Post targeted session
+        working-directory: ai-influencer
+        env:
+          CI: "true"
+          SOCIAL_POSTER_DIR: ${{ github.workspace }}/social-poster
+          SOCIAL_POSTER_ENV_FILE: config/social-poster.env
+          SOCIAL_POSTER_CONFIG_FILE: config/platforms.json
+        run: |
+          set -euo pipefail
+          bun run post:social -- \
+            --ci --force --once --push-posted \
+            --ignore-schedule --from-manual-config
